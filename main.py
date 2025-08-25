@@ -1,10 +1,13 @@
 import pandas as pd
+import sys
+
 from weights import calclate_weights
-from visuals import *
+from visuals import plot_sim_vs_real_total
 from helpers import party_shares_for_year, shares_to_nested_dict, list_parties
 
 
-DATA_PATH = "data/voting_behavior_by_age_2005-2025.csv"
+DATA_BEHAVIOR = "data/voting_behavior_by_age_2005-2025.csv"
+DATA_TURNOUT = "data/turnout_by_age_2005-2025.csv"
 AGE_GROUPS = ["18-24", "25-34", "35-44", "45-59", "60-69", "70+"]
 
 
@@ -47,56 +50,127 @@ def calculate_result_diff(simulation_results: dict, voting_behavior_df: pd.DataF
         sim_pct = payload.get("pct", {})
         real_pct = real_shares.get(group, {})
         parties = set(sim_pct) | set(real_pct)
-        diff[group] = {p: sim_pct.get(p, 0.0) - real_pct.get(p, 0.0) for p in parties}
+
+        def _clean_diff(d: dict, tol: float = 0.05) -> dict:
+            return {
+                k: 0.0 if abs(v) < tol else round(v, 2)
+                for k, v in d.items()
+            }
+
+        diff[group] = _clean_diff({p: sim_pct.get(p, 0.0) - real_pct.get(p, 0.0) for p in parties})
 
     return diff
 
+# -------------------- Printer --------------------
+
+def _print_simulation_summary(result: dict, parties: list, weights: pd.DataFrame):
+    print("\n=== Simulation Results ===")
+    for ag in AGE_GROUPS:
+        payload = result[ag]
+        print(f"\n[{ag}] total_votes={payload['total_votes']}")
+        print("Abs:")
+        print(pd.Series(payload["abs"]).astype(int).to_string())
+        print("Pct:")
+        print(pd.Series(payload["pct"]).round(2).astype(float).to_string())
+
+    print("\n[total] total_votes={}".format(result["total"]["total_votes"]))
+    print("Abs (sum):")
+    print(pd.Series(result["total"]["abs"]).astype(int).to_string())
+    print("Pct (overall):")
+    print(pd.Series(result["total"]["pct"]).round(2).astype(float).to_string())
+    print("\n", weights)
 
 # -------------------- RUN SIMULATION --------------------
 
-def simulate_election(simulation_name, year, turnout, voting_behavior_df=voting_behavior_df, save_results=False):
+def simulate_election(simulation_name, year, turnout, voting_behavior_df, save_results=False):
+    
+    """
+    turnout: flat dict like {'18-24': 78.6, ..., '70+': 79.3} for the selected year.
+    Returns a nested result dict with per-group abs & pct plus a 'total' row.
+    """
 
     ####################### Run Election #######################
 
-    df_weights, votes_by_age_group = calclate_weights(turnout_pct=turnout)
-    result = {}
+    # 1) Weights & absolute votes per age group
+    turnout_pct = {year: turnout}
+    df_weights, votes_by_age_group = calclate_weights(turnout_pct=turnout_pct)
+    year_votes = votes_by_age_group[year]
 
-    # take the number of votes per age group and assign them to the party according to the voting behavior df
-    # sum up all votes accross all age groups
-    # result should be a dict in the following structure: 
-        # key -> the age group
-        # value -> abs. number of votes cast by this age group
-        # value -> relative votes cast by this age group (in %) has to be calculated by each age group
-    # the last key after all age groups should be "total", the total election result, which sums up the abs. votes cast accross all age groups
-    # the relative value (in %) for the "total" key has to be calculated as well
+    # 2) Party shares for that year (already tidy via helpers)
+    df_year = party_shares_for_year(voting_behavior_df, year)
+    parties = sorted(df_year["party"].unique())
+    shares = shares_to_nested_dict(df_year)
 
+    # 3) Build per-age-group results
+    result = {"meta": {"year": year, "simulation_name": simulation_name}}
+    for ag in AGE_GROUPS:
+        total_votes = int(year_votes.get(ag, 0))
+        ag_shares = shares.get(ag, {})  # percent (0..100) per party
+
+        # allocate abs votes by party
+        abs_by_party = {
+            p: int(round(total_votes * (ag_shares.get(p, 0.0) / 100.0)))
+            for p in parties
+        }
+
+        # compute pct from abs
+        pct_by_party = (
+            {p: (abs_by_party[p] / total_votes) * 100.0 for p in parties}
+            if total_votes > 0 else {p: 0.0 for p in parties}
+        )
+
+        result[ag] = {
+            "abs": abs_by_party,
+            "pct": pct_by_party,
+            "total_votes": total_votes,
+        }
+
+    # 4) Total row (sum abs across groups, then pct)
+    total_abs = {p: 0 for p in parties}
+    total_votes_all = 0
+    for ag in AGE_GROUPS:
+        payload = result[ag]
+        total_votes_all += payload["total_votes"]
+        for p in parties:
+            total_abs[p] += payload["abs"][p]
+
+    total_pct = (
+        {p: (total_abs[p] / total_votes_all) * 100.0 for p in parties}
+        if total_votes_all > 0 else {p: 0.0 for p in parties}
+    )
+    result["total"] = {
+        "abs": total_abs,
+        "pct": total_pct,
+        "total_votes": int(total_votes_all),
+    }
 
     ####################### Print Results #######################
 
-    ### Print Stats ###
-    print(df_weights, votes_by_age_group)
+    # 5) Print Results
+    _print_simulation_summary(result, parties, df_weights)
 
-    ### Print Simulation Results ###
-    print(result)
-
-    ### Print Difference to Real World
+    # 6) Diff vs real (optional, if you want right away)
     diff = calculate_result_diff(result, voting_behavior_df)
-    print(diff)
+    print("\n=== Difference vs Real (%) ===")
+    for ag in ["total"]:
+        print(f"\n[{ag}]")
+        print(pd.Series(diff.get(ag, {})).round(2).astype(float).to_string())
 
-
-    ####################### Save Results #######################
-
+    # save results
     if save_results:
-        pass
+        pass  # hook
 
-
-    ####################### Visualize Results #######################
-    if True:
-        pass
-
+    # visualize results
+    plot_sim_vs_real_total(
+        result,
+        voting_behavior_df=voting_behavior_df,
+        year=year,
+        merge_cdu_csu=True,     # black CDU/CSU bar
+        min_pct=0.1,            # hide tiny parties
+        save_path=None          # or "output/sim_vs_real.png"
+    )
 
     return result
-
 
 # -------------------- CLI INPUT --------------------
 
@@ -113,35 +187,55 @@ def prompt_year(voting_behavior_df: pd.DataFrame) -> int:
             return y
         print("Year not in list. Try again.")
 
-def prompt_turnout() -> dict:
-    print("\nEnter turnout (0–100) for each age group. Example: 78.5")
+def prompt_turnout(defaults: dict) -> dict:
+    """
+    Ask for turnout per age group. Press Enter to accept default for that group.
+    Returns a full dict {age_group: percent}.
+    """
+    print("\nEnter turnout (0–100) for each age group.")
+    print("Press Enter to use the default shown in brackets.\n")
     turnout = {}
     for ag in AGE_GROUPS:
+        default_str = f"{defaults.get(ag, 0):.1f}"
         while True:
-            s = input(f"Turnout for {ag}: ").strip().replace(",", ".")
+            s = input(f"Turnout for {ag} [{default_str}%]: ").strip().replace(",", ".")
+            if s == "":
+                turnout[ag] = float(default_str)
+                break
             try:
                 v = float(s)
                 if 0.0 <= v <= 100.0:
                     turnout[ag] = v
                     break
-                else:
-                    print("Please enter a value between 0 and 100.")
+                print("Please enter a value between 0 and 100.")
             except ValueError:
-                print("Please enter a numeric value (e.g., 78.5).")
+                print("Please enter a numeric value (e.g., 78.5) or press Enter for default.")
     return turnout
+
+def turnout_defaults_for_year(turnout_csv: pd.DataFrame, year: int) -> dict:
+    """Return {age_group: turnout_percent} for the given year (ignores region, drops 'total')."""
+    dfy = turnout_csv[turnout_csv["election_year"] == year]
+    dfy = dfy[dfy["age_group"] != "total"]
+    # keep only our aggregated groups
+    dfy = dfy[dfy["age_group"].isin(AGE_GROUPS)]
+    return dict(zip(dfy["age_group"], dfy["turnout_percent"]))
+
 
 # -------------------- ENTRY POINT --------------------
 
 def main():
     try:
-        voting_behavior_df = pd.read_csv(DATA_PATH)
+        voting_behavior_df = pd.read_csv(DATA_BEHAVIOR)
+        turnout_csv = pd.read_csv(DATA_TURNOUT)
     except Exception as e:
-        print(f"Failed to read CSV at {DATA_PATH}: {e}")
+        print(f"Failed to read CSVs: {e}")
         sys.exit(1)
 
     print("=== Election Simulation ===")
     year = prompt_year(voting_behavior_df)
-    turnout = prompt_turnout()
+
+    defaults = turnout_defaults_for_year(turnout_csv, year)
+    turnout = prompt_turnout(defaults)
 
     simulate_election(
         simulation_name="cli-sim",
@@ -153,6 +247,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
 

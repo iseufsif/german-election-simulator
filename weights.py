@@ -53,8 +53,9 @@ def calclate_weights(eligible_totals=eligible_totals,
 
     weights_data = []
     votes_by_age_group = {}  # {year: {group: absolute_votes}}
+    selected_years = sorted(turnout_pct.keys())
 
-    for year in eligible_totals:
+    for year in selected_years:
         total_votes = 0
         group_votes = {}
 
@@ -82,8 +83,4 @@ def calclate_weights(eligible_totals=eligible_totals,
     df_weights = pd.DataFrame(weights_data)
     
     return df_weights, votes_by_age_group
-
-a,b = calclate_weights()
-print("df_weights: \n", a)
-print("votes_by_age_group: \n", b)
 
