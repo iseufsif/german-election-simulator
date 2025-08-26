@@ -3,6 +3,7 @@ from typing import Dict, List
 
 
 CANONICAL_AGE_GROUPS: List[str] = ["18-24", "25-34", "35-44", "45-59", "60-69", "70+", "total"]
+AGE_GROUPS = ["18-24", "25-34", "35-44", "45-59", "60-69", "70+"]
 
 
 def prepare_behavior_df(df_wide: pd.DataFrame) -> pd.DataFrame:
@@ -68,3 +69,69 @@ def list_parties(df_year: pd.DataFrame) -> List[str]:
     Convenience: list the party names present in a tidy year frame.
     """
     return sorted(df_year["party"].unique())
+
+def _normalize_weights(raw: dict, groups: list) -> dict:
+    """Ensure weights cover all groups and sum to 1 (if not all zero)."""
+    w = {g: float(raw.get(g, 0.0)) for g in groups}
+    s = sum(w.values())
+    if s > 0:
+        return {g: w[g] / s for g in groups}
+    # if all zeros, keep zeros (caller decides what to do)
+    return w
+
+def _natural_weights_for_year(df_weights: pd.DataFrame, year: int) -> dict:
+    """Return the turnout-derived weights for AGE_GROUPS for the given year."""
+    row = df_weights[df_weights["year"] == year]
+    if row.empty:
+        return {g: 0.0 for g in AGE_GROUPS}
+    r = row.iloc[0]
+    return {g: float(r[g]) for g in AGE_GROUPS}
+
+def _make_weighted_total_from_pct(result_by_group: dict, parties: list, agg_w: dict, notional_votes: int) -> dict:
+    """
+    Total pct = sum_g weight_g * pct_g; abs derived from pct * notional_votes.
+    """
+    total_pct = {p: 0.0 for p in parties}
+    for g, payload in result_by_group.items():
+        gpct = payload["pct"]
+        wg = agg_w.get(g, 0.0)
+        for p in parties:
+            total_pct[p] += wg * gpct.get(p, 0.0)
+
+    total_abs = {p: int(round((total_pct[p] / 100.0) * notional_votes)) for p in parties}
+    return {
+        "abs": total_abs,
+        "pct": total_pct,
+        "total_votes": int(notional_votes),
+    }
+
+def _make_weighted_total_by_reweighting_votes(result_by_group: dict, parties: list, nat_w: dict, target_w: dict) -> dict:
+    """
+    Scale each group's ABS votes by factor = target_w / nat_w (safe if nat_w=0 -> factor=0),
+    then sum and recompute pct.
+    """
+    # compute scaling factors
+    factors = {}
+    for g in result_by_group:
+        nw = nat_w.get(g, 0.0)
+        tw = target_w.get(g, 0.0)
+        factors[g] = (tw / nw) if nw > 0 else 0.0
+
+    total_abs = {p: 0 for p in parties}
+    total_votes_all = 0
+    for g, payload in result_by_group.items():
+        f = factors[g]
+        # scale abs per party
+        for p in parties:
+            total_abs[p] += int(round(payload["abs"][p] * f))
+        total_votes_all += int(round(payload["total_votes"] * f))
+
+    total_pct = (
+        {p: (total_abs[p] / total_votes_all) * 100.0 for p in parties}
+        if total_votes_all > 0 else {p: 0.0 for p in parties}
+    )
+    return {
+        "abs": total_abs,
+        "pct": total_pct,
+        "total_votes": int(total_votes_all),
+    }

@@ -20,10 +20,4 @@ visuals.py
 
 -----------------------------------------------------------------------------------------------
 Next up:
-- fix CLI 
-    - turnout input (enter should skip -> and select a default fallback solution from the csv)
-    - when running main, the CLI should ask not just for year and turnout, but also for saving
-    - the name should be using an iid
-- implement simulation logic
-- implement print logic
-- build graphical visualization
+- age weighted logic
